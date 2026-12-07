@@ -17,18 +17,22 @@ const filter = process.env.LEAK_CASES
 	: null;
 
 /**
- * @returns {Promise<void>} after a full collection, once the current job ended
+ * @param {WeakRef<object>[]} refs what should be collected
+ * @returns {Promise<void>} once each is collected, or after ten collections
  */
-const collect = async () => {
-	// A `WeakRef` keeps its target alive until the job that made it ends.
+const collect = async (refs) => {
+	for (let round = 0; round < 10; round++) {
+		// A `WeakRef` keeps its target alive until the job that made or read it ends,
+		// and what a finalizer or weak callback frees needs another collection.
+		await new Promise((resolve) => {
+			setImmediate(resolve);
+		});
+		/** @type {() => void} */ (global.gc)();
+		if (refs.every((ref) => ref.deref() === undefined)) return;
+	}
 	await new Promise((resolve) => {
 		setImmediate(resolve);
 	});
-	/** @type {() => void} */ (global.gc)();
-	await new Promise((resolve) => {
-		setImmediate(resolve);
-	});
-	/** @type {() => void} */ (global.gc)();
 };
 
 /**
@@ -160,9 +164,19 @@ describe("LeakConfigCases", () => {
 						testDirectory,
 						outputDirectory
 					);
-					await collect();
-					if (process.env.LEAK_SNAPSHOT) {
-						require("v8").writeHeapSnapshot(process.env.LEAK_SNAPSHOT);
+					await collect(all);
+					// `LEAK_SNAPSHOTS=<dir>` keeps a heap snapshot of each case that leaks;
+					// it is taken before any `deref()`, which keeps its target for the job
+					const snapshot =
+						process.env.LEAK_SNAPSHOTS &&
+						require("v8").writeHeapSnapshot(
+							path.join(
+								process.env.LEAK_SNAPSHOTS,
+								`${category}-${testName}.heapsnapshot`
+							)
+						);
+					if (snapshot && all.every((ref) => ref.deref() === undefined)) {
+						fs.unlinkSync(snapshot);
 					}
 					// A rebuild must not keep the build before it.
 					expect(
